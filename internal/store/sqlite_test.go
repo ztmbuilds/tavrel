@@ -31,6 +31,42 @@ func mustResolveResource(t *testing.T, s *SQLiteStore, attributes map[string]any
 	return resource
 }
 
+func storeTestTrace(t *testing.T, s *SQLiteStore, resourceID int64, traceID string, ts time.Time) {
+	t.Helper()
+	trace := Trace{TraceID: traceID, RootService: "svc", RootName: "op", StartTime: ts, EndTime: ts, SpanCount: 1}
+	if err := s.StoreTraces(context.Background(), []TraceSpans{{
+		Trace: trace,
+		Spans: []Span{{SpanID: "span-" + traceID, TraceID: traceID, Service: "svc", Name: "op", StartTime: ts, EndTime: ts, StatusCode: StatusCodeOk, ResourceID: resourceID}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func storeTestLog(t *testing.T, s *SQLiteStore, resourceID int64, traceID, body string, ts time.Time) {
+	t.Helper()
+	if err := s.StoreLogs(context.Background(), []Log{{
+		TraceID: traceID, Timestamp: ts, SeverityNumber: 9, Body: jsonvalue.String(body), Service: "svc", ResourceID: resourceID,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func searchTestLogs(t *testing.T, s *SQLiteStore, term string) []Log {
+	t.Helper()
+	page, err := s.ListLogs(context.Background(), ListLogsOptions{Search: term})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return page.Items
+}
+
+func assertLogsFTSIntegrity(t *testing.T, s *SQLiteStore) {
+	t.Helper()
+	if _, err := s.writeDB.Exec(`INSERT INTO logs_fts(logs_fts) VALUES('integrity-check')`); err != nil {
+		t.Fatalf("logs_fts integrity check: %v", err)
+	}
+}
+
 func mustAttributes(t *testing.T, values map[string]any) jsonvalue.Attributes {
 	t.Helper()
 
@@ -296,52 +332,142 @@ func TestListLogsBodyRoundTrip(t *testing.T) {
 
 func TestDeleteOldDataKeepsLogsSearchInSync(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
 	resource := mustResolveResource(t, s, map[string]any{"service.name": "svc"})
 	now := time.Now()
-
-	storeTrace := func(traceID string, ts time.Time) {
-		t.Helper()
-		trace := Trace{TraceID: traceID, RootService: "svc", RootName: "op", StartTime: ts, EndTime: ts, SpanCount: 1}
-		if err := s.StoreTraces(ctx, []TraceSpans{{
-			Trace: trace,
-			Spans: []Span{{SpanID: "span-" + traceID, TraceID: traceID, Service: "svc", Name: "op", StartTime: ts, EndTime: ts, StatusCode: StatusCodeOk, ResourceID: resource.ID}},
-		}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	storeLog := func(traceID, body string, ts time.Time) {
-		t.Helper()
-		if err := s.StoreLogs(ctx, []Log{{TraceID: traceID, Timestamp: ts, SeverityNumber: 9, Body: jsonvalue.String(body), Service: "svc", ResourceID: resource.ID}}); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	old := now.Add(-48 * time.Hour)
 	fresh := now.Add(-time.Minute)
 
-	storeTrace("t-retention-old", old)
-	storeLog("t-retention-old", "deleteme retention-check", old)
-	storeTrace("t-retention-fresh", fresh)
-	storeLog("t-retention-fresh", "keepme retention-check", fresh)
+	storeTestTrace(t, s, resource.ID, "t-retention-old", old)
+	storeTestLog(t, s, resource.ID, "t-retention-old", "deleteme retention-check", old)
+	storeTestTrace(t, s, resource.ID, "t-retention-fresh", fresh)
+	storeTestLog(t, s, resource.ID, "t-retention-fresh", "keepme retention-check", fresh)
+
+	if err := s.DeleteOldData(context.Background(), now.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	assertLogsFTSIntegrity(t, s)
+	if got := searchTestLogs(t, s, "deleteme"); len(got) != 0 {
+		t.Fatalf("old log kept after retention delete: %+v", got)
+	}
+	if got := searchTestLogs(t, s, "keepme"); len(got) != 1 || got[0].TraceID != "t-retention-fresh" {
+		t.Fatalf("fresh log lost after retention delete: %+v", got)
+	}
+}
+
+func TestDeleteOldDataPrunesOrphanLogs(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	resource := mustResolveResource(t, s, map[string]any{"service.name": "svc"})
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+
+	if err := s.StoreLogs(ctx, []Log{
+		{TraceID: "", Timestamp: old, SeverityNumber: 9, Body: jsonvalue.String("staleorphan"), Service: "svc", ResourceID: resource.ID},
+		{TraceID: "t-never-stored", Timestamp: old, SeverityNumber: 9, Body: jsonvalue.String("stalemissing"), Service: "svc", ResourceID: resource.ID},
+		{TraceID: "", Timestamp: now.Add(-time.Minute), SeverityNumber: 9, Body: jsonvalue.String("freshorphan"), Service: "svc", ResourceID: resource.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := s.DeleteOldData(ctx, now.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 
-	search := func(term string) []Log {
+	assertLogsFTSIntegrity(t, s)
+	if got := searchTestLogs(t, s, "staleorphan"); len(got) != 0 {
+		t.Fatalf("old log without trace kept: %+v", got)
+	}
+	if got := searchTestLogs(t, s, "stalemissing"); len(got) != 0 {
+		t.Fatalf("old log with missing trace kept: %+v", got)
+	}
+	if got := searchTestLogs(t, s, "freshorphan"); len(got) != 1 {
+		t.Fatalf("fresh log without trace lost: %+v", got)
+	}
+}
+
+func TestDeleteOldDataLogsFollowTheirTrace(t *testing.T) {
+	s := openTestStore(t)
+	resource := mustResolveResource(t, s, map[string]any{"service.name": "svc"})
+	now := time.Now()
+
+	storeTestTrace(t, s, resource.ID, "t-live", now)
+	storeTestLog(t, s, resource.ID, "t-live", "keeplive", now.Add(-48*time.Hour))
+	storeTestTrace(t, s, resource.ID, "t-expired", now.Add(-48*time.Hour))
+	storeTestLog(t, s, resource.ID, "t-expired", "goeswithtrace", now.Add(-time.Minute))
+
+	if err := s.DeleteOldData(context.Background(), now.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := searchTestLogs(t, s, "keeplive"); len(got) != 1 {
+		t.Fatalf("log of live trace deleted: %+v", got)
+	}
+	if got := searchTestLogs(t, s, "goeswithtrace"); len(got) != 0 {
+		t.Fatalf("log of expired trace kept: %+v", got)
+	}
+
+	// The old log lives exactly as long as its trace does.
+	later := now.Add(time.Minute)
+	if err := s.DeleteOldData(context.Background(), later); err != nil {
+		t.Fatal(err)
+	}
+	if got := searchTestLogs(t, s, "keeplive"); len(got) != 0 {
+		t.Fatalf("log kept after its trace expired: %+v", got)
+	}
+}
+
+func TestDeleteOldDataPrunesUnreferencedResources(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	expired := now.Add(-48 * time.Hour)
+	aged := now.Add(-2 * resourcePruneGrace)
+
+	orphaned := mustResolveResource(t, s, map[string]any{"service.name": "orphaned"})
+	shared := mustResolveResource(t, s, map[string]any{"service.name": "shared"})
+	live := mustResolveResource(t, s, map[string]any{"service.name": "live"})
+	logOnly := mustResolveResource(t, s, map[string]any{"service.name": "log-only"})
+	recent := mustResolveResource(t, s, map[string]any{"service.name": "recent"})
+
+	storeTestTrace(t, s, orphaned.ID, "t-resource-orphaned", expired)
+	storeTestTrace(t, s, shared.ID, "t-resource-shared", expired)
+	storeTestTrace(t, s, live.ID, "t-resource-live", now)
+	storeTestLog(t, s, shared.ID, "", "still shared", now.Add(-time.Minute))
+	storeTestLog(t, s, logOnly.ID, "", "log only", expired)
+
+	if _, err := s.writeDB.ExecContext(ctx, `UPDATE resources SET last_resolved_ns = ? WHERE id <> ?`, aged.UnixNano(), recent.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.DeleteOldData(ctx, now.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	exists := func(id int64) bool {
 		t.Helper()
-		page, err := s.ListLogs(ctx, ListLogsOptions{Search: term})
-		if err != nil {
+		var count int
+		if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM resources WHERE id = ?`, id).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
-		return page.Items
+		return count > 0
 	}
-	if got := search("deleteme"); len(got) != 0 {
-		t.Fatalf("FTS stale after retention delete: %+v", got)
+
+	if exists(orphaned.ID) {
+		t.Fatal("resource whose only span expired kept")
 	}
-	if got := search("keepme"); len(got) != 1 || got[0].TraceID != "t-retention-fresh" {
-		t.Fatalf("fresh log lost from FTS: %+v", got)
+	if exists(logOnly.ID) {
+		t.Fatal("resource whose only log was pruned kept")
+	}
+	if !exists(shared.ID) {
+		t.Fatal("resource referenced by a fresh log pruned")
+	}
+	if !exists(live.ID) {
+		t.Fatal("resource referenced by a live span pruned")
+	}
+	if !exists(recent.ID) {
+		t.Fatal("resource resolved within the grace period pruned")
 	}
 }
 

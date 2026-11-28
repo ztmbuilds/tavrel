@@ -34,6 +34,7 @@ const (
 	logBatchSize         = 2500
 	linkBatchSize        = 6000
 	deleteBatchSize      = 10000
+	resourcePruneGrace   = time.Hour
 	dashboardRecentLimit = 5
 	dashboardErrorLevel  = 17
 )
@@ -132,26 +133,10 @@ func (s *SQLiteStore) ResolveResource(ctx context.Context, attributes jsonvalue.
 		return Resource{}, err
 	}
 
-	result, err := s.writeDB.ExecContext(ctx, `INSERT INTO resources (hash, attributes) VALUES (?, ?) ON CONFLICT(hash) DO NOTHING`, hash, string(raw))
-	if err != nil {
-		return Resource{}, err
-	}
-
 	var id int64
-	affected, err := result.RowsAffected()
+	err = s.writeDB.QueryRowContext(ctx, `INSERT INTO resources (hash, attributes, last_resolved_ns) VALUES (?, ?, ?) ON CONFLICT(hash) DO UPDATE SET last_resolved_ns = excluded.last_resolved_ns RETURNING id`, hash, string(raw), time.Now().UnixNano()).Scan(&id)
 	if err != nil {
 		return Resource{}, err
-	}
-
-	if affected == 1 {
-		id, err = result.LastInsertId()
-		if err != nil {
-			return Resource{}, err
-		}
-	} else {
-		if err := s.readDB.QueryRowContext(ctx, `SELECT id FROM resources WHERE hash = ?`, hash).Scan(&id); err != nil {
-			return Resource{}, err
-		}
 	}
 
 	return Resource{
@@ -1448,6 +1433,12 @@ func (s *SQLiteStore) DeleteOldData(ctx context.Context, cutoff time.Time) error
 
 	cutoffNS := cutoff.UnixNano()
 
+	// Orphaned logs expire by their own timestamp. Logs still attached to a
+	// trace are kept until that trace expires and are deleted with it below.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM logs WHERE timestamp_ns <= ?1 AND NOT EXISTS (SELECT 1 FROM traces t WHERE t.trace_id = logs.trace_id)`, cutoffNS); err != nil {
+		return err
+	}
+
 	rows, err := tx.QueryContext(ctx, `SELECT trace_id from traces WHERE end_time_ns <= ?1`, cutoffNS)
 
 	if err != nil {
@@ -1476,10 +1467,6 @@ func (s *SQLiteStore) DeleteOldData(ctx context.Context, cutoff time.Time) error
 
 	slog.Info(fmt.Sprintf("found %v traces for deletion", len(traceIDs)))
 
-	if len(traceIDs) == 0 {
-		return tx.Commit()
-	}
-
 	for left := 0; left < len(traceIDs); left += deleteBatchSize {
 		right := left + deleteBatchSize
 		if right > len(traceIDs) {
@@ -1490,7 +1477,7 @@ func (s *SQLiteStore) DeleteOldData(ctx context.Context, cutoff time.Time) error
 		placeholders := strings.Repeat("?,", len(chunk))
 		placeholders = strings.TrimSuffix(placeholders, ",")
 
-		logQuery := fmt.Sprintf("DELETE FROM logs WHERE trace_id IN (%s) OR timestamp_ns <= (%v)", placeholders, cutoffNS)
+		logQuery := fmt.Sprintf("DELETE FROM logs WHERE trace_id IN (%s)", placeholders)
 		linkQuery := fmt.Sprintf("DELETE FROM span_links WHERE trace_id IN (%s)", placeholders)
 		spanQuery := fmt.Sprintf("DELETE FROM spans WHERE trace_id IN (%s)", placeholders)
 		traceQuery := fmt.Sprintf("DELETE FROM traces WHERE trace_id IN (%s)", placeholders)
@@ -1512,6 +1499,10 @@ func (s *SQLiteStore) DeleteOldData(ctx context.Context, cutoff time.Time) error
 		if _, err := tx.ExecContext(ctx, traceQuery, args...); err != nil {
 			return err
 		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM resources WHERE last_resolved_ns <= ?1 AND NOT EXISTS (SELECT 1 FROM spans s WHERE s.resource_id = resources.id) AND NOT EXISTS (SELECT 1 FROM logs l WHERE l.resource_id = resources.id)`, time.Now().Add(-resourcePruneGrace).UnixNano()); err != nil {
+		return err
 	}
 
 	return tx.Commit()

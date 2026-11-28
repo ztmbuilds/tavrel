@@ -4,6 +4,11 @@ All notable changes to Tavrel are documented here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- Retention deletes orphaned logs even when no trace expires, and keeps logs attached to a live trace until that trace is deleted.
+- Unreferenced resources are pruned after a one-hour grace period from their last resolve.
+
 ## [0.1.0] - 2026-11-23
 
 Initial public release.
