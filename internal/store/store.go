@@ -24,7 +24,7 @@ type Store interface {
 	GetServiceGraph(ctx context.Context, start, end *time.Time) (ServiceGraph, error)
 	GetDashboardStats(ctx context.Context, start, end time.Time) (DashboardStats, error)
 
-	GetTrace(ctx context.Context, traceID string) (*Trace, []Span, []Resource, error)
+	GetTrace(ctx context.Context, traceID string) (*Trace, []Span, []Resource, map[int64]jsonvalue.Attributes, error)
 
 	DeleteOldData(ctx context.Context, cutoff time.Time) error
 }

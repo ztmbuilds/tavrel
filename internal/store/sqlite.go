@@ -1376,7 +1376,7 @@ func newTraceBuckets(start, end time.Time) []TraceTimeBucket {
 	return buckets
 }
 
-func (s *SQLiteStore) GetTrace(ctx context.Context, traceID string) (*Trace, []Span, []Resource, error) {
+func (s *SQLiteStore) GetTrace(ctx context.Context, traceID string) (*Trace, []Span, []Resource, map[int64]jsonvalue.Attributes, error) {
 
 	query := `SELECT trace_id, root_service, environment, root_name, start_time_ns, end_time_ns, span_count, error, updated_at_ns FROM
 	 traces WHERE trace_id = ?1`
@@ -1395,7 +1395,7 @@ func (s *SQLiteStore) GetTrace(ctx context.Context, traceID string) (*Trace, []S
 		&updatedNS)
 
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	t.StartTime = time.Unix(0, startTimeNS)
 	t.EndTime = time.Unix(0, endTimeNS)
@@ -1411,7 +1411,7 @@ func (s *SQLiteStore) GetTrace(ctx context.Context, traceID string) (*Trace, []S
 	page, err := s.ListSpans(ctx, listSpanOptions)
 
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	resourceIDs := make([]int64, 0, len(page.Items))
@@ -1421,7 +1421,7 @@ func (s *SQLiteStore) GetTrace(ctx context.Context, traceID string) (*Trace, []S
 
 	attributesByID, err := s.loadResources(ctx, nil, resourceIDs)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	resources := make([]Resource, 0, len(attributesByID))
@@ -1433,7 +1433,7 @@ func (s *SQLiteStore) GetTrace(ctx context.Context, traceID string) (*Trace, []S
 	}
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
 
-	return &t, page.Items, resources, nil
+	return &t, page.Items, resources, attributesByID, nil
 
 }
 

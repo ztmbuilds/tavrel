@@ -8,19 +8,29 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"github.com/ztmbuilds/tavrel/internal/store"
 	"slices"
 	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ztmbuilds/tavrel/internal/jsonvalue"
+	"github.com/ztmbuilds/tavrel/internal/store"
 )
 
 type traceStore interface {
 	ListTraces(ctx context.Context, options store.ListTracesOptions) (store.Page[store.Trace, store.ListTracesCursor], error)
-	GetTrace(ctx context.Context, traceID string) (*store.Trace, []store.Span, []store.Resource, error)
+	GetTrace(ctx context.Context, traceID string) (*store.Trace, []store.Span, []store.Resource, map[int64]jsonvalue.Attributes, error)
 }
 
 type spanNode struct {
-	Span     store.Span  `json:"span"`
-	Children []*spanNode `json:"children"`
+	Span              store.Span    `json:"span"`
+	Children          []*spanNode   `json:"children"`
+	AdjustedStartTime time.Time     `json:"adjustedStartTime"`
+	AdjustedEndTime   time.Time     `json:"adjustedEndTime"`
+	AdjustedEvents    []store.Event `json:"adjustedEvents,omitempty"`
+	Domain            string        `json:"domain"`
+	Shift             time.Duration `json:"shift"`
+	Note              string        `json:"note"`
 }
 type TraceData struct {
 	Trace     *store.Trace     `json:"trace"`
@@ -130,7 +140,7 @@ func newGetTraceHandler(ts traceStore) AppHandler {
 	return func(w http.ResponseWriter, r *http.Request) error {
 
 		traceId := r.PathValue("id")
-		trace, spans, resources, err := ts.GetTrace(r.Context(), traceId)
+		trace, spans, resources, attributesByID, err := ts.GetTrace(r.Context(), traceId)
 
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -139,7 +149,8 @@ func newGetTraceHandler(ts traceStore) AppHandler {
 			return Internal(err)
 		}
 
-		nodes := buildTraceTree(spans)
+		nodes, _ := buildTraceTree(spans, attributesByID)
+		adjustTrace(nodes)
 
 		writeJson(w, http.StatusOK, &Response{
 			Message: "Trace retrieved successfully",
@@ -154,59 +165,62 @@ func newGetTraceHandler(ts traceStore) AppHandler {
 	}
 }
 
-func buildTraceTree(spans []store.Span) []*spanNode {
+func buildTraceTree(spans []store.Span, attributesByResourceID map[int64]jsonvalue.Attributes) (roots, all []*spanNode) {
 
 	if len(spans) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	nodes := make(map[string]*spanNode, len(spans))
+	all = make([]*spanNode, 0, len(spans))
 
 	for _, span := range spans {
 
-		nodes[span.SpanID] = &spanNode{
-			Span:     span,
-			Children: []*spanNode{},
+		if _, dup := nodes[span.SpanID]; dup {
+			continue
 		}
+
+		n := &spanNode{
+			Span:              span,
+			Children:          []*spanNode{},
+			Domain:            clockDomain(span.ResourceID, attributesByResourceID[span.ResourceID]),
+			AdjustedStartTime: span.StartTime,
+			AdjustedEndTime:   span.EndTime,
+			AdjustedEvents:    adjustEvents(span.Events, 0),
+		}
+		nodes[span.SpanID] = n
+
+		all = append(all, n)
 
 	}
 
-	roots := make([]*spanNode, 0, len(spans))
+	roots = make([]*spanNode, 0, len(spans))
 
-	for _, n := range nodes {
-		if n.Span.ParentSpanID == "" {
+	for _, n := range all {
+		pid := n.Span.ParentSpanID
+		p, ok := nodes[pid]
+
+		if pid == "" || !ok || p == n {
 			roots = append(roots, n)
 			continue
 		}
-
-		p, ok := nodes[n.Span.ParentSpanID]
-
-		if !ok {
-			// parent span might not exist yet so just treat as root.
-			roots = append(roots, n)
-			continue
-		}
-
 		p.Children = append(p.Children, n)
-
 	}
 
-	slices.SortFunc(roots, func(a, b *spanNode) int {
-		return a.Span.StartTime.Compare(b.Span.StartTime)
-	})
+	slices.SortFunc(roots, sortByStartFunc)
 
-	for _, root := range roots {
-		sortSpanChildren(root)
+	for _, n := range all {
+		slices.SortFunc(n.Children, sortByStartFunc)
 	}
 
-	return roots
+	return roots, all
 }
 
-func sortSpanChildren(node *spanNode) {
-	slices.SortFunc(node.Children, func(a, b *spanNode) int {
-		return a.Span.StartTime.Compare(b.Span.StartTime)
-	})
-	for _, child := range node.Children {
-		sortSpanChildren(child)
+func sortByStartFunc(a, b *spanNode) int {
+
+	if c := a.Span.StartTime.Compare(b.Span.StartTime); c != 0 {
+		return c
 	}
+	return strings.Compare(a.Span.SpanID, b.Span.SpanID) // stable tiebreak
+
 }
