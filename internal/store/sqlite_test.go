@@ -497,7 +497,7 @@ func TestStoreLargeBatches(t *testing.T) {
 	if err := s.StoreTraces(ctx, []TraceSpans{{Trace: trace, Spans: spans}}); err != nil {
 		t.Fatal(err)
 	}
-	_, gotSpans, _, err := s.GetTrace(ctx, trace.TraceID)
+	_, gotSpans, _, _, err := s.GetTrace(ctx, trace.TraceID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,7 +791,7 @@ func TestJSONAttributesRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, gotSpans, _, err := s.GetTrace(ctx, trace.TraceID)
+	_, gotSpans, _, _, err := s.GetTrace(ctx, trace.TraceID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -942,7 +942,7 @@ func TestGetTraceReturnsResources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, gotSpans, resources, err := s.GetTrace(ctx, trace.TraceID)
+	_, gotSpans, resources, _, err := s.GetTrace(ctx, trace.TraceID)
 	if err != nil {
 		t.Fatal(err)
 	}
