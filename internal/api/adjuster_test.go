@@ -326,6 +326,19 @@ func TestAdjustTrace(t *testing.T) {
 	}
 }
 
+func TestAdjustTraceSortsChildrenByAdjustedStart(t *testing.T) {
+	root := testNode("root", "d1", 0, 1000,
+		testNode("raw-earlier", "d3", 300, 400),
+		testNode("raw-later", "d2", 900, 1400),
+	)
+
+	adjustTrace([]*spanNode{root})
+
+	if got, want := spanIDs(root.Children), []string{"raw-later", "raw-earlier"}; !slices.Equal(got, want) {
+		t.Fatalf("child order = %v, want %v", got, want)
+	}
+}
+
 func TestAdjustTraceDeepChain(t *testing.T) {
 	const depth = 10_000
 

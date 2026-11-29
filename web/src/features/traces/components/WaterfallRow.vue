@@ -2,10 +2,11 @@
 import { computed } from "vue";
 
 import chevronDownIcon from "@/assets/icons/chevron-down.svg?component";
+import clockIcon from "@/assets/icons/clock.svg?component";
 import Button from "@/shared/components/ui/Button.vue";
 import { cn } from "@/shared/utils/cn";
 import { serviceColor } from "@/shared/utils/service-color";
-import { formatDurationMs } from "@/shared/utils/time";
+import { formatDurationMs, formatSignedDurationMs } from "@/shared/utils/time";
 
 import { isAsyncSpan } from "../api";
 import { useWaterfallContext } from "../composables/waterfall-context";
@@ -41,11 +42,18 @@ const isSelected = computed(
 );
 const showAsync = computed(() => isAsyncSpan(props.node.span.kind));
 
-const startMs = computed(() => context.spanStartMs(props.node.span));
-const durationMs = computed(() => context.spanDurationMs(props.node.span));
+const startMs = computed(() => context.spanStartMs(props.node));
+const durationMs = computed(() => context.spanDurationMs(props.node));
+
+const shiftLabel = computed(() => formatSignedDurationMs(props.node.shiftMs));
+const shiftTitle = computed(() =>
+  props.node.adjustmentNote === ""
+    ? "Inherited from an ancestor clock adjustment"
+    : props.node.adjustmentNote,
+);
 
 const barGeom = computed(() => {
-  const windowMs = context.totalMs.value;
+  const windowMs = context.timelineMs.value;
   if (windowMs <= 0) return { left: 0, width: MIN_BAR_WIDTH_PCT };
   const left = Math.max(
     Math.min((startMs.value / windowMs) * FULL_PCT, BAR_CLAMP_MAX_PCT),
@@ -76,7 +84,7 @@ const descendants = computed(() => {
   const walk = (list: SpanNode[]): void => {
     for (const item of list) {
       count += 1;
-      totalMs += context.spanDurationMs(item.span);
+      totalMs += context.spanDurationMs(item);
       walk(item.children);
     }
   };
@@ -121,7 +129,7 @@ function onChevron(event: MouseEvent): void {
       <div
         :class="
           cn(
-            'border-subtle flex h-full shrink-0 items-center gap-1 border-r pr-2.5',
+            'border-subtle relative flex h-full shrink-0 items-center gap-1 border-r pr-2.5',
             isSelected
               ? 'bg-signal/15'
               : node.span.status === 'error'
@@ -200,6 +208,21 @@ function onChevron(event: MouseEvent): void {
             >, {{ formatDurationMs(durationMs) }}, {{ node.span.service }}</span
           >
         </span>
+        <span
+          v-if="node.shiftMs !== 0"
+          :class="
+            cn(
+              'border-default bg-panel absolute top-1/2 right-1 z-1 inline-flex -translate-y-1/2 items-center gap-0.5 rounded-[3px] border px-1 text-[0.625rem] font-semibold tracking-wide tabular-nums',
+              isSelected ? 'text-secondary' : 'text-tertiary',
+            )
+          "
+          :title="shiftTitle"
+          ><component
+            :is="clockIcon"
+            class="size-2.5 shrink-0"
+            aria-hidden="true"
+          />{{ shiftLabel }}<span class="sr-only"> clock adjusted</span></span
+        >
       </div>
       <div
         class="relative h-full flex-1 overflow-hidden px-4"

@@ -13,7 +13,11 @@ import type { SpanLink } from "@/shared/types/entities/span-link";
 import { cn } from "@/shared/utils/cn";
 import { mergeAttributes } from "@/shared/utils/merge-attributes";
 import { serviceColor } from "@/shared/utils/service-color";
-import { diffMsPrecise, formatDurationMs } from "@/shared/utils/time";
+import {
+  diffMsPrecise,
+  formatDurationMs,
+  formatSignedDurationMs,
+} from "@/shared/utils/time";
 
 import SpanAttributes from "./SpanAttributes.vue";
 import SpanLinkRow from "./SpanLinkRow.vue";
@@ -31,6 +35,9 @@ const props = defineProps<{
   startOffsetMs: number;
   durationMs: number;
   isAsync: boolean;
+  shiftMs: number;
+  clockDomain: string;
+  adjustmentNote: string;
   events: SpanEventView[];
   links: SpanLink[];
   linksPending: boolean;
@@ -69,6 +76,12 @@ const TABS: readonly { value: TraceDetailTab; label: string }[] = [
 
 const mergedAttributes = computed((): Attributes =>
   mergeAttributes(props.resourceAttributes, props.span.attributes),
+);
+
+const shiftExplanation = computed(() =>
+  props.adjustmentNote !== ""
+    ? props.adjustmentNote
+    : "Inherited from an ancestor clock adjustment.",
 );
 
 function logOffsetMs(timestamp: string): number {
@@ -241,6 +254,37 @@ function logOffsetMs(timestamp: string): number {
                 {{ formatDurationMs(startOffsetMs) }}
               </td>
             </tr>
+            <tr
+              v-if="shiftMs !== 0"
+              class="border-subtle border-b last:border-b-0"
+            >
+              <td
+                class="text-tertiary w-32 py-2 pr-3 font-mono text-xs break-words"
+              >
+                clock shift
+              </td>
+              <td
+                class="text-primary py-2 font-mono text-xs break-all tabular-nums"
+                :title="shiftExplanation"
+              >
+                {{ formatSignedDurationMs(shiftMs) }}
+              </td>
+            </tr>
+            <tr
+              v-if="shiftMs !== 0 && clockDomain !== ''"
+              class="border-subtle border-b last:border-b-0"
+            >
+              <td
+                class="text-tertiary w-32 py-2 pr-3 font-mono text-xs break-words"
+              >
+                clock domain
+              </td>
+              <td
+                class="text-primary py-2 font-mono text-xs break-all tabular-nums"
+              >
+                {{ clockDomain }}
+              </td>
+            </tr>
             <tr class="border-subtle border-b last:border-b-0">
               <td
                 class="text-tertiary w-32 py-2 pr-3 font-mono text-xs break-words"
@@ -267,6 +311,12 @@ function logOffsetMs(timestamp: string): number {
             </tr>
           </tbody>
         </table>
+        <p
+          v-if="shiftMs !== 0"
+          class="text-tertiary mt-3 mb-0 text-[0.71875rem] leading-relaxed text-pretty"
+        >
+          {{ shiftExplanation }}
+        </p>
       </template>
 
       <template #attributes>
@@ -339,6 +389,12 @@ function logOffsetMs(timestamp: string): number {
       </template>
 
       <template #logs>
+        <p
+          v-if="shiftMs !== 0"
+          class="text-tertiary mt-0 mb-2 text-[0.6875rem] leading-relaxed"
+        >
+          Logs are matched in this span’s original clock.
+        </p>
         <div v-if="logsPending" class="flex justify-center px-2 py-6">
           <LoadingSpinner size="sm" label="Loading logs" />
         </div>

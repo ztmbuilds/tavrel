@@ -174,6 +174,11 @@ export function formatDurationMs(ms: number): string {
   return `${seconds.toFixed(Number.isInteger(seconds) ? 0 : 2)}s`;
 }
 
+export function formatSignedDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms === 0) return formatDurationMs(0);
+  return `${ms > 0 ? "+" : "−"}${formatDurationMs(Math.abs(ms))}`;
+}
+
 export function formatDurationRange(fromMs: number, toMs?: number): string {
   if (toMs === undefined) return `≥${formatDurationMs(fromMs)}`;
   if (fromMs === 0) return `<${formatDurationMs(toMs)}`;

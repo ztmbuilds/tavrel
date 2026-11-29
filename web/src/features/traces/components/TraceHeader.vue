@@ -25,6 +25,7 @@ const props = defineProps<{
   durationLabel: string;
   relativeLabel: string;
   spanCount: number;
+  adjustedSpanCount: number;
   logsTo: RouteLocationRaw;
   copied: boolean;
   legend: { name: string; color: string }[];
@@ -39,6 +40,18 @@ defineEmits<{
 }>();
 
 const statusLabel = computed(() => (props.status === "error" ? "Error" : "OK"));
+
+const adjustedSpansLabel = computed(() =>
+  props.adjustedSpanCount === 1
+    ? "1 clock-adjusted span"
+    : `${props.adjustedSpanCount} clock-adjusted spans`,
+);
+
+const adjustedSpansTitle = computed(() =>
+  props.adjustedSpanCount === 1
+    ? "1 span was realigned to the trace clock."
+    : `${props.adjustedSpanCount} spans were realigned to the trace clock.`,
+);
 </script>
 
 <template>
@@ -203,6 +216,10 @@ const statusLabel = computed(() => (props.status === "error" ? "Error" : "OK"));
       </span>
       <span class="text-strong" aria-hidden="true">·</span>
       <span>{{ spanCount }} spans</span>
+      <template v-if="adjustedSpanCount > 0">
+        <span class="text-strong" aria-hidden="true">·</span>
+        <span :title="adjustedSpansTitle">{{ adjustedSpansLabel }}</span>
+      </template>
       <span class="text-strong" aria-hidden="true">·</span>
       <ArrowLink
         :to="logsTo"
