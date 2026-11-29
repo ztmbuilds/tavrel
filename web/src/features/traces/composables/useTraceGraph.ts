@@ -120,72 +120,76 @@ function hasSignal(span: Span): boolean {
   );
 }
 
-function findOrigin(nodes: SpanNode[]): Span | null {
-  const flat: { span: Span; depth: number }[] = [];
+function findOrigin(nodes: SpanNode[]): SpanNode | null {
+  const flat: { node: SpanNode; depth: number }[] = [];
   const walk = (list: SpanNode[], depth: number): void => {
     for (const node of list) {
-      flat.push({ span: node.span, depth });
+      flat.push({ node, depth });
       walk(node.children, depth + 1);
     }
   };
   walk(nodes, 0);
-  const errors = flat.filter((entry) => entry.span.status === "error");
+  const errors = flat.filter((entry) => entry.node.span.status === "error");
   if (errors.length === 0) return null;
-  const errorIds = new Set(errors.map((entry) => entry.span.spanId));
-  const byId = new Map(flat.map((entry) => [entry.span.spanId, entry.span]));
+  const errorIds = new Set(errors.map((entry) => entry.node.span.spanId));
+  const byId = new Map(
+    flat.map((entry) => [entry.node.span.spanId, entry.node]),
+  );
   const hasErrorDescendant = new Set<string>();
   for (const entry of errors) {
-    let parentId = entry.span.parentSpanId;
+    let parentId = entry.node.span.parentSpanId;
     while (parentId !== "") {
       if (errorIds.has(parentId)) hasErrorDescendant.add(parentId);
       const parent = byId.get(parentId);
       if (parent === undefined) break;
-      parentId = parent.parentSpanId;
+      parentId = parent.span.parentSpanId;
     }
   }
   const leaves = errors.filter(
-    (entry) => !hasErrorDescendant.has(entry.span.spanId),
+    (entry) => !hasErrorDescendant.has(entry.node.span.spanId),
   );
-  const informative = leaves.filter((entry) => hasSignal(entry.span));
+  const informative = leaves.filter((entry) => hasSignal(entry.node.span));
   const pool = informative.length > 0 ? informative : leaves;
   let best = pool[0];
   if (best === undefined) return null;
   for (const entry of pool) {
     if (
       entry.depth > best.depth ||
-      (entry.depth === best.depth && entry.span.startTime < best.span.startTime)
+      (entry.depth === best.depth &&
+        entry.node.adjustedStartTime < best.node.adjustedStartTime)
     ) {
       best = entry;
     }
   }
-  return best.span;
+  return best.node;
 }
 
 export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
-  flatSpans: Ref<Span[]>;
   rootNodes: Ref<SpanNode[]>;
   rootSpan: Ref<Span | null>;
   spanCount: Ref<number>;
-  totalDurationMs: Ref<number>;
+  timelineStartTime: Ref<string>;
+  timelineDurationMs: Ref<number>;
+  adjustedSpanCount: Ref<number>;
   serviceLegend: Ref<ServiceLegendEntry[]>;
   issues: Ref<TraceIssue[]>;
   diagnosis: Ref<TraceDiagnosis>;
   errorCount: Ref<number>;
   serviceCount: Ref<number>;
-  spanStartMs: (span: Span) => number;
-  spanDurationMs: (span: Span) => number;
+  spanStartMs: (node: SpanNode) => number;
+  spanDurationMs: (node: SpanNode) => number;
   selfTimeMs: (spanId: string) => number;
   childCount: (spanId: string) => number;
-  findSpan: (spanId: string) => Span | null;
+  findNode: (spanId: string) => SpanNode | null;
   visibleSpans: (collapsed: Ref<Set<string>>) => Span[];
 } {
   const nodes = computed((): SpanNode[] => detail.value?.spans ?? []);
 
-  const flatSpans = computed((): Span[] => {
-    const out: Span[] = [];
+  const flatNodes = computed((): SpanNode[] => {
+    const out: SpanNode[] = [];
     const walk = (list: SpanNode[]): void => {
       for (const node of list) {
-        out.push(node.span);
+        out.push(node);
         walk(node.children);
       }
     };
@@ -193,15 +197,16 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
     return out;
   });
 
-  const byId = computed((): Map<string, Span> => {
-    const map = new Map<string, Span>();
-    for (const span of flatSpans.value) map.set(span.spanId, span);
+  const nodeById = computed((): Map<string, SpanNode> => {
+    const map = new Map<string, SpanNode>();
+    for (const node of flatNodes.value) map.set(node.span.spanId, node);
     return map;
   });
 
   const childDurations = computed((): Map<string, number> => {
     const map = new Map<string, number>();
-    for (const span of flatSpans.value) {
+    for (const node of flatNodes.value) {
+      const span = node.span;
       if (span.parentSpanId === "") continue;
       const duration = diffMsPrecise(span.startTime, span.endTime);
       map.set(
@@ -215,7 +220,8 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
 
   const childCounts = computed((): Map<string, number> => {
     const map = new Map<string, number>();
-    for (const span of flatSpans.value) {
+    for (const node of flatNodes.value) {
+      const span = node.span;
       if (span.parentSpanId === "") continue;
       map.set(span.parentSpanId, (map.get(span.parentSpanId) ?? 0) + 1);
     }
@@ -227,23 +233,64 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
   const rootSpan = computed((): Span | null => {
     const firstRoot = nodes.value[0]?.span;
     if (firstRoot !== undefined) return firstRoot;
-    return flatSpans.value[0] ?? null;
+    return flatNodes.value[0]?.span ?? null;
   });
 
-  const spanCount = computed((): number => flatSpans.value.length);
+  const spanCount = computed((): number => flatNodes.value.length);
 
-  const totalDurationMs = computed((): number => {
+  const adjustedSpanCount = computed(
+    (): number => flatNodes.value.filter((node) => node.shiftMs !== 0).length,
+  );
+
+  const timelineRange = computed((): { start: string; durationMs: number } => {
     const trace = detail.value?.trace;
-    if (trace === undefined) return 0;
-    const value = diffMsPrecise(trace.startTime, trace.endTime);
-    if (Number.isNaN(value)) return 0;
-    return Math.max(value, 0);
+
+    let start = "";
+    let end = "";
+    let startMs = Number.POSITIVE_INFINITY;
+    let endMs = Number.NEGATIVE_INFINITY;
+
+    for (const node of flatNodes.value) {
+      const nodeStart = Date.parse(node.adjustedStartTime);
+      if (Number.isFinite(nodeStart) && nodeStart < startMs) {
+        start = node.adjustedStartTime;
+        startMs = nodeStart;
+      }
+
+      const nodeEnd = Date.parse(node.adjustedEndTime);
+      if (Number.isFinite(nodeEnd) && nodeEnd > endMs) {
+        end = node.adjustedEndTime;
+        endMs = nodeEnd;
+      }
+    }
+
+    if ((start === "" || end === "") && trace !== undefined) {
+      start = trace.startTime;
+      end = trace.endTime;
+    }
+
+    if (start === "" || end === "") return { start: "", durationMs: 0 };
+
+    const duration = diffMsPrecise(start, end);
+    return {
+      start,
+      durationMs: Number.isNaN(duration) ? 0 : Math.max(duration, 0),
+    };
+  });
+
+  const timelineStartTime = computed((): string => {
+    return timelineRange.value.start;
+  });
+
+  const timelineDurationMs = computed((): number => {
+    return timelineRange.value.durationMs;
   });
 
   const serviceLegend = computed((): ServiceLegendEntry[] => {
     const seen = new Set<string>();
     const legend: ServiceLegendEntry[] = [];
-    for (const span of flatSpans.value) {
+    for (const node of flatNodes.value) {
+      const span = node.span;
       if (seen.has(span.service)) continue;
       seen.add(span.service);
       legend.push({ name: span.service, color: serviceColor(span.service) });
@@ -251,12 +298,12 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
     return legend;
   });
 
-  const errorSpans = computed((): Span[] =>
-    flatSpans.value
-      .filter((span) => span.status === "error")
+  const errorNodes = computed((): SpanNode[] =>
+    flatNodes.value
+      .filter((node) => node.span.status === "error")
       .sort((a, b) => {
-        const durationA = diffMsPrecise(a.startTime, a.endTime);
-        const durationB = diffMsPrecise(b.startTime, b.endTime);
+        const durationA = diffMsPrecise(a.span.startTime, a.span.endTime);
+        const durationB = diffMsPrecise(b.span.startTime, b.span.endTime);
         return (
           (Number.isNaN(durationB) ? 0 : durationB) -
           (Number.isNaN(durationA) ? 0 : durationA)
@@ -265,7 +312,8 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
   );
 
   const issues = computed((): TraceIssue[] =>
-    errorSpans.value.map((span) => {
+    errorNodes.value.map((node) => {
+      const span = node.span;
       const duration = diffMsPrecise(span.startTime, span.endTime);
       return {
         spanId: span.spanId,
@@ -292,37 +340,37 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
     const traceOk = detail.value?.trace.status === "ok";
     return {
       kind: "error",
-      spanId: origin.spanId,
-      spanName: origin.name,
-      service: origin.service,
-      headline: errorHeadline(origin),
+      spanId: origin.span.spanId,
+      spanName: origin.span.name,
+      service: origin.span.service,
+      headline: errorHeadline(origin.span),
       tail: traceOk ? " The request still completed with an ok status." : "",
     };
   });
 
-  const errorCount = computed((): number => errorSpans.value.length);
+  const errorCount = computed((): number => errorNodes.value.length);
 
   const serviceCount = computed((): number => serviceLegend.value.length);
 
-  function spanStartMs(span: Span): number {
-    const traceStart = detail.value?.trace.startTime;
-    if (traceStart === undefined) return 0;
-    const value = diffMsPrecise(traceStart, span.startTime);
+  function spanStartMs(node: SpanNode): number {
+    const start = timelineRange.value.start;
+    if (start === "") return 0;
+    const value = diffMsPrecise(start, node.adjustedStartTime);
     if (Number.isNaN(value)) return 0;
     return Math.max(value, 0);
   }
 
-  function spanDurationMs(span: Span): number {
-    const value = diffMsPrecise(span.startTime, span.endTime);
+  function spanDurationMs(node: SpanNode): number {
+    const value = diffMsPrecise(node.span.startTime, node.span.endTime);
     if (Number.isNaN(value)) return 0;
     return Math.max(value, 0);
   }
 
   function selfTimeMs(spanId: string): number {
-    const span = byId.value.get(spanId);
-    if (span === undefined) return 0;
+    const node = nodeById.value.get(spanId);
+    if (node === undefined) return 0;
     return Math.max(
-      spanDurationMs(span) - (childDurations.value.get(spanId) ?? 0),
+      spanDurationMs(node) - (childDurations.value.get(spanId) ?? 0),
       0,
     );
   }
@@ -331,8 +379,8 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
     return childCounts.value.get(spanId) ?? 0;
   }
 
-  function findSpan(spanId: string): Span | null {
-    return byId.value.get(spanId) ?? null;
+  function findNode(spanId: string): SpanNode | null {
+    return nodeById.value.get(spanId) ?? null;
   }
 
   function visibleSpans(collapsed: Ref<Set<string>>): Span[] {
@@ -348,11 +396,12 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
   }
 
   return {
-    flatSpans,
     rootNodes,
     rootSpan,
     spanCount,
-    totalDurationMs,
+    timelineStartTime,
+    timelineDurationMs,
+    adjustedSpanCount,
     serviceLegend,
     issues,
     diagnosis,
@@ -362,7 +411,7 @@ export function useTraceGraph(detail: Ref<TraceDetail | undefined>): {
     spanDurationMs,
     selfTimeMs,
     childCount,
-    findSpan,
+    findNode,
     visibleSpans,
   };
 }

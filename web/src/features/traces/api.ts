@@ -2,6 +2,7 @@ import { apiFetch } from "@/shared/api/client";
 import {
   toLog,
   toSpan,
+  toSpanEvents,
   toSpanLink,
   toTrace,
   toTraceResources,
@@ -20,6 +21,8 @@ import type { SpanNode, TraceDetail, TracesListParams } from "./types";
 
 export const TRACES_PAGE_SIZE = 20;
 export const SPAN_LOGS_LIMIT = 100;
+
+const NS_PER_MS = 1_000_000;
 
 export function isAsyncSpan(kind: SpanKind): boolean {
   return kind === "producer" || kind === "consumer";
@@ -63,6 +66,12 @@ export async function getTraces(params: TracesListParams): Promise<TracesPage> {
 interface SpanNodeDto {
   span: SpanDto;
   children: SpanNodeDto[];
+  adjustedStartTime?: string;
+  adjustedEndTime?: string;
+  adjustedEvents?: unknown;
+  domain?: string;
+  shift?: number;
+  note?: string;
 }
 
 interface TraceDetailData {
@@ -78,9 +87,19 @@ interface TraceDetailResponse {
 }
 
 function toSpanNode(dto: SpanNodeDto): SpanNode {
+  const span = toSpan(dto.span);
   return {
-    span: toSpan(dto.span),
+    span,
     children: dto.children.map(toSpanNode),
+    adjustedStartTime: dto.adjustedStartTime ?? span.startTime,
+    adjustedEndTime: dto.adjustedEndTime ?? span.endTime,
+    adjustedEvents:
+      dto.adjustedEvents === undefined
+        ? span.events
+        : toSpanEvents(dto.adjustedEvents),
+    shiftMs: (dto.shift ?? 0) / NS_PER_MS,
+    clockDomain: dto.domain ?? "",
+    adjustmentNote: dto.note ?? "",
   };
 }
 

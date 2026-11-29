@@ -1,16 +1,16 @@
 import { inject, type InjectionKey, type Ref } from "vue";
 
-import type { Span } from "@/shared/types/entities/span";
+import type { SpanNode } from "../types";
 
 export interface WaterfallContext {
   selectedId: Ref<string | null>;
   collapsed: Ref<Set<string>>;
-  totalMs: Ref<number>;
+  timelineMs: Ref<number>;
   labelWidth: Ref<number>;
   select: (spanId: string) => void;
   toggleCollapse: (spanId: string) => void;
-  spanStartMs: (span: Span) => number;
-  spanDurationMs: (span: Span) => number;
+  spanStartMs: (node: SpanNode) => number;
+  spanDurationMs: (node: SpanNode) => number;
   selfTimeMs: (spanId: string) => number;
 }
 

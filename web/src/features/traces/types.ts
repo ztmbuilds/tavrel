@@ -1,4 +1,4 @@
-import type { Attributes } from "@/shared/api/otel";
+import type { Attributes, SpanEventDto } from "@/shared/api/otel";
 import type { SharedTime } from "@/shared/composables/useGlobalTimeRange";
 import type { Span, SpanStatus } from "@/shared/types/entities/span";
 import type { Trace } from "@/shared/types/entities/trace";
@@ -24,6 +24,12 @@ export interface TracesListParams extends TracesFilters {
 export interface SpanNode {
   span: Span;
   children: SpanNode[];
+  adjustedStartTime: string;
+  adjustedEndTime: string;
+  adjustedEvents: SpanEventDto[];
+  shiftMs: number;
+  clockDomain: string;
+  adjustmentNote: string;
 }
 
 export interface TraceDetail {

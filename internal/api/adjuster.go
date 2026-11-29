@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ztmbuilds/tavrel/internal/jsonvalue"
@@ -31,10 +32,19 @@ func adjustTrace(roots []*spanNode) {
 			c.AdjustedEvents = adjustEvents(c.Span.Events, c.Shift)
 
 		}
+		slices.SortFunc(p.Children, sortByAdjustedStartFunc)
 		queue = append(queue, p.Children...)
 
 	}
+	slices.SortFunc(roots, sortByAdjustedStartFunc)
 
+}
+
+func sortByAdjustedStartFunc(a, b *spanNode) int {
+	if c := a.AdjustedStartTime.Compare(b.AdjustedStartTime); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Span.SpanID, b.Span.SpanID)
 }
 
 func adjustEvents(events []store.Event, shift time.Duration) []store.Event {

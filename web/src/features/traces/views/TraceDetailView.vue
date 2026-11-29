@@ -23,7 +23,11 @@ import {
   useTraceDetailQuery,
   useTraceSpanLogsQuery,
 } from "@/features/traces/queries";
-import type { SpanLogWindow, TraceDetailTab } from "@/features/traces/types";
+import type {
+  SpanLogWindow,
+  SpanNode,
+  TraceDetailTab,
+} from "@/features/traces/types";
 import { ApiError } from "@/shared/api/client";
 import { toSpanEventViews, type Attributes } from "@/shared/api/otel";
 import Button from "@/shared/components/ui/Button.vue";
@@ -86,10 +90,14 @@ const rootDepth = computed((): number =>
   graph.rootNodes.value.length > 1 ? MULTI_ROOT_DEPTH : SINGLE_ROOT_DEPTH,
 );
 
-const selectedSpan = computed((): Span | null => {
+const selectedNode = computed((): SpanNode | null => {
   if (selectedId.value === null) return null;
-  return graph.findSpan(selectedId.value);
+  return graph.findNode(selectedId.value);
 });
+
+const selectedSpan = computed(
+  (): Span | null => selectedNode.value?.span ?? null,
+);
 
 const selectedResourceAttributes = computed((): Attributes => {
   if (selectedSpan.value === null || detail.value === undefined) {
@@ -102,14 +110,18 @@ const selectedResourceAttributes = computed((): Attributes => {
 });
 
 const selectedEvents = computed(() =>
-  selectedSpan.value === null
+  selectedNode.value === null
     ? []
-    : toSpanEventViews(selectedSpan.value.events, selectedSpan.value.startTime),
+    : toSpanEventViews(
+        selectedNode.value.adjustedEvents,
+        selectedNode.value.adjustedStartTime,
+      ),
 );
 
 const spanLogsWindow = computed((): SpanLogWindow | null => {
   const span = selectedSpan.value;
   if (span === null) return null;
+  // Logs retain their ingest clock; query the raw span window.
   return { spanId: span.spanId, start: span.startTime, end: span.endTime };
 });
 
@@ -127,19 +139,19 @@ const isNotFound = computed(
 
 const shortTraceId = computed(() => truncateTraceId(idRef.value));
 const durationLabel = computed(() =>
-  formatDurationMs(graph.totalDurationMs.value),
+  formatDurationMs(graph.timelineDurationMs.value),
 );
-const relativeLabel = computed(() =>
-  detail.value === undefined
-    ? ""
-    : `Started ${formatRelativeTime(detail.value.trace.startTime)}`,
-);
+const relativeLabel = computed(() => {
+  if (detail.value === undefined) return "";
+  const start = graph.timelineStartTime.value || detail.value.trace.startTime;
+  return `Started ${formatRelativeTime(start)}`;
+});
 
 const selectedDurationMs = computed(() =>
-  selectedSpan.value === null ? 0 : graph.spanDurationMs(selectedSpan.value),
+  selectedNode.value === null ? 0 : graph.spanDurationMs(selectedNode.value),
 );
 const selectedStartMs = computed(() =>
-  selectedSpan.value === null ? 0 : graph.spanStartMs(selectedSpan.value),
+  selectedNode.value === null ? 0 : graph.spanStartMs(selectedNode.value),
 );
 const selectedSelfMs = computed(() =>
   selectedId.value === null ? 0 : graph.selfTimeMs(selectedId.value),
@@ -148,17 +160,17 @@ const selectedChildCount = computed(() =>
   selectedId.value === null ? 0 : graph.childCount(selectedId.value),
 );
 const selectedPercent = computed(() => {
-  if (graph.totalDurationMs.value <= 0) return 0;
+  if (graph.timelineDurationMs.value <= 0) return 0;
   return Math.round(
-    (selectedDurationMs.value / graph.totalDurationMs.value) * FULL_PCT,
+    (selectedDurationMs.value / graph.timelineDurationMs.value) * FULL_PCT,
   );
 });
 const selectedPosition = computed(() => {
-  if (graph.totalDurationMs.value <= 0) return { start: 0, width: 0 };
+  if (graph.timelineDurationMs.value <= 0) return { start: 0, width: 0 };
   return {
-    start: (selectedStartMs.value / graph.totalDurationMs.value) * FULL_PCT,
+    start: (selectedStartMs.value / graph.timelineDurationMs.value) * FULL_PCT,
     width: Math.max(
-      (selectedDurationMs.value / graph.totalDurationMs.value) * FULL_PCT,
+      (selectedDurationMs.value / graph.timelineDurationMs.value) * FULL_PCT,
       MIN_POSITION_WIDTH_PCT,
     ),
   };
@@ -249,7 +261,7 @@ function openLink(link: SpanLink): void {
 provide(waterfallKey, {
   selectedId,
   collapsed,
-  totalMs: graph.totalDurationMs,
+  timelineMs: graph.timelineDurationMs,
   labelWidth,
   select,
   toggleCollapse,
@@ -459,6 +471,7 @@ function copyTraceId(): void {
         :duration-label="durationLabel"
         :relative-label="relativeLabel"
         :span-count="graph.spanCount.value"
+        :adjusted-span-count="graph.adjustedSpanCount.value"
         :logs-to="traceLogsTo"
         :copied="copied"
         :legend="graph.serviceLegend.value"
@@ -555,6 +568,9 @@ function copyTraceId(): void {
             :start-offset-ms="selectedStartMs"
             :duration-ms="selectedDurationMs"
             :is-async="isAsyncSpan(selectedSpan.kind)"
+            :shift-ms="selectedNode?.shiftMs ?? 0"
+            :clock-domain="selectedNode?.clockDomain ?? ''"
+            :adjustment-note="selectedNode?.adjustmentNote ?? ''"
             :events="selectedEvents"
             :links="spanLinks"
             :links-pending="spanLinksQuery.isPending.value"
