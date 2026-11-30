@@ -20,7 +20,6 @@ const (
 )
 
 type Config struct {
-	DBPath              string
 	OTLPHTTPPort        string
 	OTLPGRPCPort        string
 	WorkerCount         int
@@ -40,12 +39,6 @@ func Load() (*Config, error) {
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to load WORKER_COUNT env: %w", err)
-	}
-
-	taskQueueSize, err := strconv.Atoi(getEnv("TASK_QUEUE_SIZE", "256"))
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to load TASK_QUEUE_SIZE env: %w", err)
 	}
 
 	retentionDays, err := strconv.Atoi(getEnv("RETENTION_DAYS", "30"))
@@ -75,11 +68,10 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		DBPath:              getEnv("DB_PATH", "data/store.db"),
 		OTLPHTTPPort:        getEnv("OTLP_HTTP_PORT", "4318"),
 		OTLPGRPCPort:        getEnv("OTLP_GRPC_PORT", "4317"),
 		WorkerCount:         workerCount,
-		TaskQueueSize:       taskQueueSize,
+		TaskQueueSize:       256,
 		AppPort:             getEnv("APP_PORT", "5678"),
 		RetentionDays:       retentionDays,
 		MaxRequestBodyBytes: maxRequestBodyBytes,

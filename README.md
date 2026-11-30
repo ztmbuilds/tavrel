@@ -46,10 +46,8 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 | `APP_PORT` | `5678` | UI/API port |
 | `OTLP_HTTP_PORT` | `4318` | OTLP/HTTP port |
 | `OTLP_GRPC_PORT` | `4317` | OTLP/gRPC port |
-| `DB_PATH` | `/data/store.db` | SQLite database path |
 | `RETENTION_DAYS` | `30` | Delete telemetry older than this; `0` keeps everything |
 | `WORKER_COUNT` | `4` | Ingest workers |
-| `TASK_QUEUE_SIZE` | `256` | Pending OTLP requests before the receiver returns 429 |
 | `OTLP_MAX_REQUEST_SIZE` | `8388608` | Max decompressed OTLP request body (8 MiB) |
 | `AUTH_TOKEN` | empty | Protect the UI and API; empty disables authentication |
 | `INGEST_TOKEN` | empty | Require `X-API-Key` / `x-api-key` on OTLP ingest |

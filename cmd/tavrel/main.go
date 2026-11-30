@@ -24,6 +24,8 @@ import (
 	"google.golang.org/grpc"
 )
 
+const dbPath = "data/store.db"
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		fmt.Printf("tavrel %s (commit %s, built %s)\n", version.Version, version.Commit, version.Date)
@@ -65,7 +67,7 @@ func run(cfg *config.Config) error {
 		logger.Info("Authentication enabled")
 	}
 
-	sqlLiteStore, err := store.NewSQLiteStore(cfg.DBPath)
+	sqlLiteStore, err := store.NewSQLiteStore(dbPath)
 
 	if err != nil {
 

@@ -52,12 +52,11 @@ LABEL org.opencontainers.image.title="tavrel" \
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build /out/tavrel /usr/local/bin/tavrel
 
-WORKDIR /data
+WORKDIR /
 
 ENV APP_PORT=5678 \
     OTLP_HTTP_PORT=4318 \
-    OTLP_GRPC_PORT=4317 \
-    DB_PATH=/data/store.db
+    OTLP_GRPC_PORT=4317
 
 USER nonroot:nonroot
 
