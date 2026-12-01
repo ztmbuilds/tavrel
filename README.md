@@ -2,7 +2,7 @@
 
 A small, self-hosted observability platform for OpenTelemetry. Tavrel accepts OTLP traces and logs and gives you a UI to view, filter and query them. There is no custom SDK — any OpenTelemetry-instrumented service works by pointing its exporter at Tavrel.
 
-Tavrel is early software (0.x). Expect breaking changes in minor releases; see [CHANGELOG.md](CHANGELOG.md) and [RELEASING.md](RELEASING.md).
+Tavrel is early software (0.x). Expect breaking changes in minor releases; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 

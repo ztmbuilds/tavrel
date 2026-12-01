@@ -12,8 +12,18 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Require a CHANGELOG.md entry for this tag
+        run: |
+          notes=$(sh .github/scripts/release-notes.sh "${GITHUB_REF_NAME#v}")
+          printf '%s\n' "$notes" | grep -q '[^[:space:]]' \
+            || { echo "::error::CHANGELOG.md has no entry for ${GITHUB_REF_NAME}"; exit 1; }
+
   image:
-    needs: ci
+    needs: [ci, notes]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,7 +78,8 @@ jobs:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          args=(--title "Tavrel $GITHUB_REF_NAME" --generate-notes)
+          sh .github/scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > release-notes.md
+          args=(--title "Tavrel $GITHUB_REF_NAME" --notes-file release-notes.md)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             args+=(--prerelease)
           fi
