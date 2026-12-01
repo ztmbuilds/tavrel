@@ -4,6 +4,8 @@ All notable changes to Tavrel are documented here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
 ### Added
 
 - The trace view realigns spans recorded on different hosts' clocks to their parent's timeline, using the `host.id`, `host.ip`, or `host.name` resource attribute to group clock domains. Adjusted spans show their clock domain, shift, and reason in the span panel, and the trace header reports how many were adjusted.
