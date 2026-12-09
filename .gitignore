@@ -12,10 +12,9 @@ internal/web/dist/*
 
 .playwright-cli
 
-designs
-archived
 *.md
 !README.md
 !CHANGELOG.md
 AGENTS.md
 *.png
+!/.github/assets/*.png
